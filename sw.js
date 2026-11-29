@@ -1,5 +1,6 @@
-const CACHE_NAME = 'project-desk-pwa-v3';
-const AI_RUNTIME_CACHE = 'project-desk-ai-runtime-v1';
+const CACHE_PREFIX = 'project-desk:' + self.registration.scope;
+const CACHE_NAME = CACHE_PREFIX + ':cd4c1af-stable';
+const AI_RUNTIME_CACHE = CACHE_PREFIX + ':ai-runtime-v1';
 
 const CORE_ASSETS = [
   './',
@@ -8,12 +9,14 @@ const CORE_ASSETS = [
   './favicon.png',
   './pwa-192x192.png',
   './pwa-512x512.png'
+  , "./assets/project-desk-icon-Dh_qYnAx.png"
+, "./assets/index-CgXjNj3W.css"
+, "./assets/index-Cf8HDfRs.js"
 ];
 
 self.addEventListener('install', (event) => {
-  self.skipWaiting();
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(CORE_ASSETS)).catch(() => {})
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(CORE_ASSETS))
   );
 });
 
@@ -24,7 +27,7 @@ self.addEventListener('activate', (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((k) => k !== CACHE_NAME && k !== AI_RUNTIME_CACHE && k !== 'transformers-cache')
+            .filter((k) => k.startsWith(CACHE_PREFIX + ':') && k !== CACHE_NAME && k !== AI_RUNTIME_CACHE)
             .map((k) => caches.delete(k))
         )
       )
@@ -39,7 +42,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
 
   // Never cache local API, localhost Ollama/vLLM, or SSE streams
-  if (url.pathname.includes('/api/') || url.hostname === '127.0.0.1' || url.hostname === 'localhost') {
+  if (url.pathname.includes('/api/') || (url.origin !== self.location.origin && (url.hostname === '127.0.0.1' || url.hostname === 'localhost'))) {
     return;
   }
 
@@ -111,4 +114,8 @@ self.addEventListener('fetch', (event) => {
       return cached || networkFetch;
     })
   );
+});
+
+self.addEventListener('message', event => {
+  if (event.data?.type === 'ACTIVATE_UPDATE') self.skipWaiting();
 });
