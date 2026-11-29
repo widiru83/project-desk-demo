@@ -1,4 +1,6 @@
-const CACHE_NAME = 'project-desk-pwa-v2';
+const CACHE_NAME = 'project-desk-pwa-v3';
+const AI_RUNTIME_CACHE = 'project-desk-ai-runtime-v1';
+
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -20,7 +22,11 @@ self.addEventListener('activate', (event) => {
     caches
       .keys()
       .then((keys) =>
-        Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+        Promise.all(
+          keys
+            .filter((k) => k !== CACHE_NAME && k !== AI_RUNTIME_CACHE && k !== 'transformers-cache')
+            .map((k) => caches.delete(k))
+        )
       )
       .then(() => self.clients.claim())
   );
@@ -31,16 +37,41 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
 
   const url = new URL(req.url);
-  if (url.origin !== self.location.origin) return;
-  if (url.pathname.includes('/api/')) return;
 
-  // Navigation requests: network-first with offline fallback
+  // Never cache local API, localhost Ollama/vLLM, or SSE streams
+  if (url.pathname.includes('/api/') || url.hostname === '127.0.0.1' || url.hostname === 'localhost') {
+    return;
+  }
+
+  // Cache cross-origin AI ESM & WASM runtimes (jsdelivr) persistently for 100% offline AI
+  if (url.hostname === 'cdn.jsdelivr.net') {
+    event.respondWith(
+      caches.open(AI_RUNTIME_CACHE).then((cache) =>
+        cache.match(req).then((cached) => {
+          if (cached) return cached;
+          return fetch(req).then((res) => {
+            if (res && res.status === 200) {
+              cache.put(req, res.clone()).catch(() => {});
+            }
+            return res;
+          });
+        })
+      )
+    );
+    return;
+  }
+
+  if (url.origin !== self.location.origin) return;
+
+  // Navigation requests: network-first (bypass HTTP disk cache) with offline fallback
   if (req.mode === 'navigate') {
     event.respondWith(
-      fetch(req)
+      fetch(new Request(req.url, { cache: 'no-store' }))
         .then((res) => {
-          const clone = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(req, clone)).catch(() => {});
+          if (res && res.status === 200) {
+            const clone = res.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put('./index.html', clone)).catch(() => {});
+          }
           return res;
         })
         .catch(() => caches.match('./index.html'))
@@ -48,7 +79,24 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Static assets: cache-first with background refresh
+  // Immutable hashed Vite assets (/assets/*): pure Cache-First for maximum offline speed
+  if (url.pathname.includes('/assets/')) {
+    event.respondWith(
+      caches.match(req).then((cached) => {
+        if (cached) return cached;
+        return fetch(req).then((res) => {
+          if (res && res.status === 200) {
+            const clone = res.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(req, clone)).catch(() => {});
+          }
+          return res;
+        });
+      })
+    );
+    return;
+  }
+
+  // Other same-origin static files: stale-while-revalidate
   event.respondWith(
     caches.match(req).then((cached) => {
       const networkFetch = fetch(req)
