@@ -1,5 +1,6 @@
 const CACHE_PREFIX = 'project-desk:' + self.registration.scope;
-const CACHE_NAME = CACHE_PREFIX + ':cd4c1af-stable';
+const BUILD_ID = '32adea5-stable';
+const CACHE_NAME = CACHE_PREFIX + ':' + BUILD_ID;
 const AI_RUNTIME_CACHE = CACHE_PREFIX + ':ai-runtime-v1';
 
 const CORE_ASSETS = [
@@ -10,8 +11,8 @@ const CORE_ASSETS = [
   './pwa-192x192.png',
   './pwa-512x512.png'
   , "./assets/project-desk-icon-Dh_qYnAx.png"
-, "./assets/index-CgXjNj3W.css"
-, "./assets/index-Cf8HDfRs.js"
+, "./assets/index-Dt8e1CY4.css"
+, "./assets/index-BxqzmYJ2.js"
 ];
 
 self.addEventListener('install', (event) => {
@@ -46,46 +47,23 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Cache cross-origin AI ESM & WASM runtimes (jsdelivr) persistently for 100% offline AI
-  if (url.hostname === 'cdn.jsdelivr.net') {
-    event.respondWith(
-      caches.open(AI_RUNTIME_CACHE).then((cache) =>
-        cache.match(req).then((cached) => {
-          if (cached) return cached;
-          return fetch(req).then((res) => {
-            if (res && res.status === 200) {
-              cache.put(req, res.clone()).catch(() => {});
-            }
-            return res;
-          });
-        })
-      )
-    );
-    return;
-  }
-
   if (url.origin !== self.location.origin) return;
+  const appPath = new URL(self.registration.scope).pathname;
+  const relativePath = url.pathname.slice(appPath.length);
+  // Do not intercept a nested app (e.g. Labs under a Stable preview scope).
+  if (!url.pathname.startsWith(appPath) || (relativePath.includes('/') && !relativePath.startsWith('assets/'))) return;
+  if (req.mode === 'navigate' && relativePath && relativePath !== 'index.html') return;
 
-  // Navigation requests: network-first (bypass HTTP disk cache) with offline fallback
+  // Serve the active release as a unit. A waiting update activates only after save.
   if (req.mode === 'navigate') {
-    event.respondWith(
-      fetch(new Request(req.url, { cache: 'no-store' }))
-        .then((res) => {
-          if (res && res.status === 200) {
-            const clone = res.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put('./index.html', clone)).catch(() => {});
-          }
-          return res;
-        })
-        .catch(() => caches.match('./index.html'))
-    );
+    event.respondWith(caches.open(CACHE_NAME).then(async cache => (await cache.match('./index.html')) || fetch(req)));
     return;
   }
 
   // Immutable hashed Vite assets (/assets/*): pure Cache-First for maximum offline speed
   if (url.pathname.includes('/assets/')) {
     event.respondWith(
-      caches.match(req).then((cached) => {
+      caches.open(CACHE_NAME).then(cache => cache.match(req)).then((cached) => {
         if (cached) return cached;
         return fetch(req).then((res) => {
           if (res && res.status === 200) {
@@ -101,7 +79,7 @@ self.addEventListener('fetch', (event) => {
 
   // Other same-origin static files: stale-while-revalidate
   event.respondWith(
-    caches.match(req).then((cached) => {
+    caches.open(CACHE_NAME).then(cache => cache.match(req)).then((cached) => {
       const networkFetch = fetch(req)
         .then((res) => {
           if (res && res.status === 200) {
@@ -118,4 +96,14 @@ self.addEventListener('fetch', (event) => {
 
 self.addEventListener('message', event => {
   if (event.data?.type === 'ACTIVATE_UPDATE') self.skipWaiting();
+  if (event.data?.type === 'CHECK_OFFLINE_STATUS' && event.ports[0]) {
+    event.waitUntil((async () => {
+      try {
+        const cache=await caches.open(CACHE_NAME);
+        const found=await Promise.all(CORE_ASSETS.map(async asset => ({asset,exists:!!(await cache.match(new URL(asset,self.registration.scope).href))})));
+        const missing=found.filter(item=>!item.exists).map(item=>item.asset);
+        event.ports[0].postMessage({type:'OFFLINE_STATUS',build:BUILD_ID,total:CORE_ASSETS.length,missing,ready:missing.length===0});
+      } catch {event.ports[0].postMessage({type:'OFFLINE_STATUS',build:BUILD_ID,total:CORE_ASSETS.length,missing:['Cache inspection failed'],ready:false});}
+    })());
+  }
 });
