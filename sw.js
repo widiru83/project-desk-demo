@@ -12,5 +12,5 @@ self.addEventListener('fetch',event=>{
  };
  if(self.navigator.onLine===false){event.respondWith(fallback());return;}
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),4000);
- event.respondWith(fetch(event.request,{signal:controller.signal}).catch(fallback).finally(()=>clearTimeout(timer)));
+ event.respondWith(fetch(event.request,{signal:controller.signal}).then(response=>{if(!response.ok)throw new Error('Legacy hosting unavailable');return response;}).catch(fallback).finally(()=>clearTimeout(timer)));
 });
