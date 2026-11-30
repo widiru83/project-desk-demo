@@ -1,109 +1,16 @@
-const CACHE_PREFIX = 'project-desk:' + self.registration.scope;
-const BUILD_ID = '1635c70-stable';
-const CACHE_NAME = CACHE_PREFIX + ':' + BUILD_ID;
-const AI_RUNTIME_CACHE = CACHE_PREFIX + ':ai-runtime-v1';
-
-const CORE_ASSETS = [
-  './',
-  './index.html',
-  './manifest.webmanifest',
-  './favicon.png',
-  './pwa-192x192.png',
-  './pwa-512x512.png'
-  , "./assets/project-desk-icon-Dh_qYnAx.png"
-, "./assets/index-CSxpDKTh.css"
-, "./assets/index-BugMjupy.js"
-];
-
-self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(CORE_ASSETS))
-  );
-});
-
-self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    caches
-      .keys()
-      .then((keys) =>
-        Promise.all(
-          keys
-            .filter((k) => k.startsWith(CACHE_PREFIX + ':') && k !== CACHE_NAME && k !== AI_RUNTIME_CACHE)
-            .map((k) => caches.delete(k))
-        )
-      )
-      .then(() => self.clients.claim())
-  );
-});
-
-self.addEventListener('fetch', (event) => {
-  const req = event.request;
-  if (req.method !== 'GET') return;
-
-  const url = new URL(req.url);
-
-  // Never cache local API, localhost Ollama/vLLM, or SSE streams
-  if (url.pathname.includes('/api/') || (url.origin !== self.location.origin && (url.hostname === '127.0.0.1' || url.hostname === 'localhost'))) {
-    return;
-  }
-
-  if (url.origin !== self.location.origin) return;
-  const appPath = new URL(self.registration.scope).pathname;
-  const relativePath = url.pathname.slice(appPath.length);
-  // Do not intercept a nested app (e.g. Labs under a Stable preview scope).
-  if (!url.pathname.startsWith(appPath) || (relativePath.includes('/') && !relativePath.startsWith('assets/'))) return;
-  if (req.mode === 'navigate' && relativePath && relativePath !== 'index.html') return;
-
-  // Serve the active release as a unit. A waiting update activates only after save.
-  if (req.mode === 'navigate') {
-    event.respondWith(caches.open(CACHE_NAME).then(async cache => (await cache.match('./index.html')) || fetch(req)));
-    return;
-  }
-
-  // Immutable hashed Vite assets (/assets/*): pure Cache-First for maximum offline speed
-  if (url.pathname.includes('/assets/')) {
-    event.respondWith(
-      caches.open(CACHE_NAME).then(cache => cache.match(req)).then((cached) => {
-        if (cached) return cached;
-        return fetch(req).then((res) => {
-          if (res && res.status === 200) {
-            const clone = res.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(req, clone)).catch(() => {});
-          }
-          return res;
-        });
-      })
-    );
-    return;
-  }
-
-  // Other same-origin static files: stale-while-revalidate
-  event.respondWith(
-    caches.open(CACHE_NAME).then(cache => cache.match(req)).then((cached) => {
-      const networkFetch = fetch(req)
-        .then((res) => {
-          if (res && res.status === 200) {
-            const clone = res.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(req, clone)).catch(() => {});
-          }
-          return res;
-        })
-        .catch(() => cached);
-      return cached || networkFetch;
-    })
-  );
-});
-
-self.addEventListener('message', event => {
-  if (event.data?.type === 'ACTIVATE_UPDATE') self.skipWaiting();
-  if (event.data?.type === 'CHECK_OFFLINE_STATUS' && event.ports[0]) {
-    event.waitUntil((async () => {
-      try {
-        const cache=await caches.open(CACHE_NAME);
-        const found=await Promise.all(CORE_ASSETS.map(async asset => ({asset,exists:!!(await cache.match(new URL(asset,self.registration.scope).href))})));
-        const missing=found.filter(item=>!item.exists).map(item=>item.asset);
-        event.ports[0].postMessage({type:'OFFLINE_STATUS',build:BUILD_ID,total:CORE_ASSETS.length,missing,ready:missing.length===0});
-      } catch {event.ports[0].postMessage({type:'OFFLINE_STATUS',build:BUILD_ID,total:CORE_ASSETS.length,missing:['Cache inspection failed'],ready:false});}
-    })());
-  }
+// Legacy URL bridge. Never delete project databases or existing offline caches.
+self.addEventListener('install',()=>self.skipWaiting());
+self.addEventListener('activate',event=>event.waitUntil(self.clients.claim()));
+self.addEventListener('message',event=>{if(event.data?.type==='CHECK_LEGACY_BRIDGE'&&event.ports[0])event.ports[0].postMessage({bridge:true});});
+self.addEventListener('fetch',event=>{
+ const url=new URL(event.request.url);
+ if(event.request.method!=='GET'||url.origin!==self.location.origin||!event.request.url.startsWith(self.registration.scope))return;
+ const fallback=async()=>{
+  const keys=(await caches.keys()).filter(k=>k.startsWith('project-desk:'+self.registration.scope+':')&&!k.endsWith(':ai-runtime-v1'));
+  for(const key of keys.reverse()){const cache=await caches.open(key);const saved=await cache.match(event.request.mode==='navigate'?new URL('./index.html',self.registration.scope).href:event.request);if(saved)return saved;}
+  return new Response('Reconnect to open Project Desk Web. Your local workspace has not been removed.',{headers:{'Content-Type':'text/plain'}});
+ };
+ if(self.navigator.onLine===false){event.respondWith(fallback());return;}
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),4000);
+ event.respondWith(fetch(event.request,{signal:controller.signal}).catch(fallback).finally(()=>clearTimeout(timer)));
 });
